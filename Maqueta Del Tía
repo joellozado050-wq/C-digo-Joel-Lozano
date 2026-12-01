@@ -147,10 +147,10 @@ void setup() {
   digitalWrite(LED_ROJO, HIGH);
   digitalWrite(LED_VERDE, LOW);
 
-  SerialBT.begin("casa de Nando");
+  SerialBT.begin("TIA");
 
   Serial.println("SISTEMA INICIADO");
-  Serial.println("Bluetooth: casa de Nando");
+  Serial.println("Bluetooth: TIA ");
   Serial.println("C/c = Abrir barrera | L/l = Cerrar barrera");
   Serial.println("1 = Encender foco | 0 = Apagar foco");
 }
