@@ -1,0 +1,219 @@
+#include "BluetoothSerial.h"
+#include <ESP32Servo.h>
+
+BluetoothSerial SerialBT;
+Servo barrera;
+
+// Pines barrera y LEDs
+#define TRIG 23
+#define ECHO 22
+#define SERVO_PIN 18
+#define LED_ROJO 21
+#define LED_VERDE 19
+
+// Pines relé y sensor de sonido
+#define RELE 26
+#define SENSOR 25
+
+// Relé activo en bajo
+#define RELE_ENCENDIDO LOW
+#define RELE_APAGADO HIGH
+
+// Distancias (cm) y ángulos del servo
+#define DISTANCIA_ABRIR 5
+#define DISTANCIA_CERRAR 10
+#define SERVO_CERRADO 0
+#define SERVO_ABIERTO 90
+
+// Estado barrera
+int posicion = SERVO_CERRADO;
+bool barreraAbierta = false;
+bool aperturaManual = false;
+
+unsigned long tiempoSinVehiculo = 0;
+const unsigned long TIEMPO_CIERRE = 2000;
+
+unsigned long ultimaLectura = 0;
+const unsigned long INTERVALO = 120;
+
+// Estado foco y aplausos
+bool estadoFoco = false;
+int estadoAnteriorSonido = HIGH;
+unsigned long ultimoAplauso = 0;
+const unsigned long ESPERA_APLAUSO = 500;
+
+float medirDistancia() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(3);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+
+  long duracion = pulseIn(ECHO, HIGH, 25000);
+  if (duracion == 0) {
+    return -1;
+  }
+  return (duracion * 0.0343f) / 2.0f;
+}
+
+float distanciaFiltrada() {
+  float suma = 0;
+  int validas = 0;
+
+  for (int i = 0; i < 3; i++) {
+    float d = medirDistancia();
+    if (d > 1.0f && d < 400.0f) {
+      suma += d;
+      validas++;
+    }
+    delay(5);
+  }
+
+  if (validas < 2) {
+    return -1;
+  }
+  return suma / validas;
+}
+
+void moverServoSuave(int destino) {
+  int paso = (destino > posicion) ? 3 : -3;
+
+  while (posicion != destino) {
+    if ((paso > 0 && posicion + paso > destino) ||
+        (paso < 0 && posicion + paso < destino)) {
+      posicion = destino;
+    } else {
+      posicion += paso;
+    }
+    barrera.write(posicion);
+    delay(15);
+  }
+}
+
+void abrirBarrera(bool manual = false) {
+  barreraAbierta = true;
+  aperturaManual = manual;
+  tiempoSinVehiculo = 0;
+
+  digitalWrite(LED_VERDE, HIGH);
+  digitalWrite(LED_ROJO, LOW);
+
+  moverServoSuave(SERVO_ABIERTO);
+}
+
+void cerrarBarrera() {
+  barreraAbierta = false;
+  aperturaManual = false;
+  tiempoSinVehiculo = 0;
+
+  digitalWrite(LED_VERDE, LOW);
+  digitalWrite(LED_ROJO, HIGH);
+
+  moverServoSuave(SERVO_CERRADO);
+}
+
+void controlarFoco(bool estado) {
+  estadoFoco = estado;
+  digitalWrite(RELE, estadoFoco ? RELE_ENCENDIDO : RELE_APAGADO);
+
+  if (estadoFoco) {
+    Serial.println("FOCO ENCENDIDO");
+    SerialBT.println("FOCO ENCENDIDO");
+  } else {
+    Serial.println("FOCO APAGADO");
+    SerialBT.println("FOCO APAGADO");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  // Evita pulso inicial en el relé al encender
+  digitalWrite(RELE, RELE_APAGADO);
+  pinMode(RELE, OUTPUT);
+  pinMode(SENSOR, INPUT);
+
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(LED_ROJO, OUTPUT);
+  pinMode(LED_VERDE, OUTPUT);
+
+  barrera.setPeriodHertz(50);
+  barrera.attach(SERVO_PIN, 500, 2400);
+
+  posicion = SERVO_CERRADO;
+  barrera.write(SERVO_CERRADO);
+
+  digitalWrite(LED_ROJO, HIGH);
+  digitalWrite(LED_VERDE, LOW);
+
+  SerialBT.begin("casa de Nando");
+
+  Serial.println("SISTEMA INICIADO");
+  Serial.println("Bluetooth: casa de Nando");
+  Serial.println("C/c = Abrir barrera | L/l = Cerrar barrera");
+  Serial.println("1 = Encender foco | 0 = Apagar foco");
+}
+
+void loop() {
+  // 1. Control Bluetooth
+  while (SerialBT.available()) {
+    char comando = SerialBT.read();
+
+    if (comando == '\r' || comando == '\n') {
+      continue;
+    }
+
+    if (comando == 'C' || comando == 'c') {
+      Serial.println("ABRIENDO POR BLUETOOTH");
+      abrirBarrera(true);
+    } else if (comando == 'L' || comando == 'l') {
+      Serial.println("CERRANDO POR BLUETOOTH");
+      cerrarBarrera();
+    } else if (comando == '1') {
+      controlarFoco(true);
+    } else if (comando == '0') {
+      controlarFoco(false);
+    }
+  }
+
+  // 2. Sensor de sonido (aplausos)
+  int sonido = digitalRead(SENSOR);
+  if (sonido == LOW && estadoAnteriorSonido == HIGH) {
+    if (millis() - ultimoAplauso > ESPERA_APLAUSO) {
+      controlarFoco(!estadoFoco);
+      ultimoAplauso = millis();
+    }
+  }
+  estadoAnteriorSonido = sonido;
+
+  // 3. Sensor ultrasónico y control de barrera
+  if (millis() - ultimaLectura >= INTERVALO) {
+    ultimaLectura = millis();
+
+    float distancia = distanciaFiltrada();
+
+    if (distancia > 0) {
+      Serial.print("Distancia: ");
+      Serial.print(distancia);
+      Serial.println(" cm");
+
+      if (distancia <= DISTANCIA_ABRIR) {
+        tiempoSinVehiculo = 0;
+        if (!barreraAbierta) {
+          abrirBarrera(false);
+        }
+      } else if (distancia > DISTANCIA_CERRAR) {
+        if (barreraAbierta && !aperturaManual) {
+          if (tiempoSinVehiculo == 0) {
+            tiempoSinVehiculo = millis();
+          } else if (millis() - tiempoSinVehiculo >= TIEMPO_CIERRE) {
+            cerrarBarrera();
+          }
+        }
+      } else {
+        tiempoSinVehiculo = 0;
+      }
+    }
+  }
+}
